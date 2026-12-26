@@ -59,6 +59,7 @@ flutter pub get
 dart analyze
 cd packages/fuel_client
 dart test
+dart test -p chrome test/platform_browser_test.dart  # For browser changes
 cd ../fuel_flutter
 flutter test
 cd ../fuel_flame
