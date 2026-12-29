@@ -996,10 +996,13 @@ class FuelSession {
           }
         }
       } on FuelException catch (error) {
+        // A refused issuance can itself invalidate the selected identity.
+        // The transport already maps late replies to cancellation.
+        if (error.code == 'unauthorized' || error.code == 'selection_changed') {
+          rethrow;
+        }
         if (gen != _generation || identity != client.generation) return;
-        if (gen == _generation &&
-            identity == client.generation &&
-            error.code == 'session_lost') {
+        if (error.code == 'session_lost') {
           _invalidate();
           status = FuelSessionStatus.lost;
         }

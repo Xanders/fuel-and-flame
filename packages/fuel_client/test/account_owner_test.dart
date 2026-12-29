@@ -24,6 +24,44 @@ http.Response fuelReply(dynamic data, {String? actor}) => http.Response(
 
 void main() {
   test(
+    'poll reports a refused renewal after clearing the revoked identity',
+    () async {
+      var requests = 0;
+      final client = FuelClient(
+        Uri.parse('https://game.example'),
+        httpClient: MockClient((req) async {
+          requests++;
+          if (req.url.path.endsWith('/account'))
+            return fuelReply(accountData(accountA));
+          if (requests == 2) return fuelReply({'access_token': 'token'});
+          if (requests == 3)
+            return http.Response(
+              '{"wire_version":1,"error":"event_token_expired"}',
+              401,
+            );
+          return http.Response(
+            '{"wire_version":1,"error":"unauthorized"}',
+            401,
+          );
+        }),
+      );
+      await client.refreshAccount();
+      final session = FuelSession(client)..select('room');
+      await expectLater(
+        session.poll(),
+        throwsA(
+          isA<FuelException>().having((e) => e.code, 'code', 'unauthorized'),
+        ),
+      );
+      expect(client.accountStatus, FuelAccountStatus.unauthorized);
+      expect(session.current, isNull);
+      expect(requests, 4);
+      await session.dispose();
+      client.close();
+    },
+  );
+
+  test(
     'revocation clears private account and session state without generating another guest',
     () async {
       var reads = 0;
