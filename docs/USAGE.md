@@ -154,3 +154,19 @@ FuelClient exposes account/actions/history, device transfer/bindings/revocation/
 FuelHttpTransport and FuelConnection remain bounded low-level IO engines for controlled incremental integrations. They do not implement identity, durable intents or game rules. Importing them alone is transport adoption, not a complete framework migration. Canonical new clients should compose the owners above.
 
 HTTP defaults: 64KiB request, 1MiB response, 64 pending requests, one20-second headers/body deadline. Cancellation/timeout/close reject late completion; cleanup is bounded to3seconds. Socket defaults:20-second readiness,1MiB message,32 early messages,3-second cleanup. FuelRealtime additionally requires snapshots for its12-second liveness deadline; ordinary feedback cannot hide a stale world. Low-level budgets remain configurable positive values.
+
+## HTTP room events in 0.5.0
+
+Use Fuel 0.5.0 with SDK 0.5.0 for polling. Older pairs require a coordinated upgrade. The existing WebSocket controller uses a separate transport.
+
+```dart
+final session = FuelSession(client)..select(roomId);
+try {
+  await session.poll(); // first snapshot
+  await session.poll(); // next revision or timeout
+} finally {
+  await session.dispose();
+}
+```
+
+Call poll again while the view is active. Concurrent calls on one session share a request. The SDK obtains a five-minute read token via POST auth/event-token using the selected device, then uses a bearer header on GET. A server-reported expired or invalid token triggers one renewal and retry at the current cursor. An issuance refusal stops this attempt. Apply bounded backoff for capacity errors and stop on session loss. Only a committed result or receipt confirms persistence.

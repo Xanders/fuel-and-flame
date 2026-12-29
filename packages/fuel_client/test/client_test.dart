@@ -6,6 +6,76 @@ import 'package:http/testing.dart';
 import 'package:test/test.dart';
 
 void main() {
+  test(
+    'poll reuses read token and renews once on expiry with the same cursor',
+    () async {
+      var issued = 0;
+      var reads = 0;
+      final client = FuelClient(
+        Uri.parse('https://game.example'),
+        httpClient: MockClient((req) async {
+          if (req.url.path.endsWith('/auth/event-token')) {
+            expect(req.method, 'POST');
+            expect(jsonDecode(req.body)['session_id'], 'room');
+            return http.Response(
+              '{"wire_version":1,"data":{"access_token":"t${++issued}","expires_in":300}}',
+              200,
+            );
+          }
+          expect(req.headers['Authorization'], 'Bearer t$issued');
+          if (++reads == 2)
+            return http.Response(
+              '{"wire_version":1,"error":"event_token_expired"}',
+              401,
+            );
+          if (reads > 1)
+            expect(req.url.queryParameters, {'epoch': 'e', 'cursor': '1'});
+          return http.Response(
+            '{"wire_version":1,"data":{"session_id":"room","epoch":"e","revision":"1","state":{},"last_input":"-1","server_time":"2026-12-30T00:00:00Z"}}',
+            200,
+          );
+        }),
+      );
+      final session = FuelSession(client)..select('room');
+      await session.poll();
+      await session.poll();
+      expect(issued, 2);
+      expect(reads, 3);
+      await session.dispose();
+      client.close();
+    },
+  );
+  test(
+    'an expired replacement stops after one retry and never creates a guest',
+    () async {
+      var issues = 0;
+      var reads = 0;
+      final client = FuelClient(
+        Uri.parse('https://game.example'),
+        httpClient: MockClient((req) async {
+          if (req.method == 'POST') {
+            expect(req.url.path, '/fuel/v1/auth/event-token');
+            issues++;
+            return http.Response(
+              '{"wire_version":1,"data":{"access_token":"t"}}',
+              200,
+            );
+          }
+          reads++;
+          return http.Response(
+            '{"wire_version":1,"error":"event_token_expired"}',
+            401,
+          );
+        }),
+      );
+      final session = FuelSession(client)..select('room');
+      await expectLater(session.poll(), throwsA(isA<FuelException>()));
+      expect([issues, reads], [2, 2]);
+      await session.dispose();
+      client.close();
+    },
+  );
+
   test('a command is immutable even when nested caller data changes', () {
     final original = <String, dynamic>{
       'move': {'x': 1},
@@ -75,7 +145,14 @@ void main() {
 
   test('late poll completion cannot publish after changing session', () async {
     final pending = Completer<http.Response>();
-    final transport = MockClient((_) => pending.future);
+    final transport = MockClient((req) async {
+      if (req.method == 'POST')
+        return http.Response(
+          '{"wire_version":1,"data":{"access_token":"t"}}',
+          200,
+        );
+      return pending.future;
+    });
     final client = FuelClient(
       Uri.parse('https://game.example'),
       httpClient: transport,
@@ -85,6 +162,7 @@ void main() {
     final values = <FuelSnapshot>[];
     session.snapshots.listen(values.add);
     final poll = session.poll();
+    await Future<void>.delayed(Duration.zero);
     session.select('other');
     pending.complete(
       http.Response(
@@ -115,7 +193,14 @@ void main() {
       final response = Completer<http.Response>();
       final client = FuelClient(
         Uri.parse('https://game.example'),
-        httpClient: MockClient((_) {
+        httpClient: MockClient((req) {
+          if (req.method == 'POST')
+            return Future.value(
+              http.Response(
+                '{"wire_version":1,"data":{"access_token":"t"}}',
+                200,
+              ),
+            );
           calls++;
           return response.future;
         }),

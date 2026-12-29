@@ -15,7 +15,9 @@ Future<void> main(List<String> args) async {
   try {
     await client.bootstrapNative(vault);
     final room = await client.createRoom('solo', capacity: 1);
-    var revision = BigInt.zero;
+    final session = FuelSession(client)..select(room['session_id'] as String);
+    await session.poll();
+    var revision = session.current!.revision;
     for (var n = 0; n < 3; n++) {
       final command = FuelCommand(
         randomId(),
@@ -32,6 +34,11 @@ Future<void> main(List<String> args) async {
         throw StateError('duplicate action');
       revision = BigInt.parse(reply['revision'] as String);
     }
+    await session.poll();
+    if (session.current!.revision != revision) {
+      throw StateError('missing final event');
+    }
+    await session.dispose();
     final board = await client.leaderboard('counter');
     if (board.isEmpty || board.first['score'] != '9')
       throw StateError('missing result');

@@ -429,6 +429,12 @@ class FuelClient {
         .replace(queryParameters: query);
   }
 
+  void _checkIdentity() {
+    if (_identityChanging) throw const FuelException('identity_changing');
+    if (_identityUncertain || _accountStatus == FuelAccountStatus.deleted)
+      throw const FuelException('identity_pending');
+  }
+
   Future<dynamic> request(
     String method,
     String path, {
@@ -437,9 +443,7 @@ class FuelClient {
     Future<void>? cancel,
     FuelCredential? authentication,
   }) async {
-    if (_identityChanging) throw const FuelException('identity_changing');
-    if (_identityUncertain || _accountStatus == FuelAccountStatus.deleted)
-      throw const FuelException('identity_pending');
+    _checkIdentity();
     return _request(
       method,
       path,
@@ -457,6 +461,7 @@ class FuelClient {
     Map<String, String>? query,
     Future<void>? cancel,
     FuelCredential? authentication,
+    String? eventToken,
   }) async {
     if (_closed) throw const FuelException('closed');
     final gen = generation;
@@ -465,8 +470,11 @@ class FuelClient {
     final credential = authentication ?? _credential;
     if (authentication == null && _account != null)
       headers['X-Fuel-Expected-Account'] = _account!.id;
-    if (credential != null)
+    if (eventToken != null) {
+      headers['Authorization'] = 'Bearer $eventToken';
+    } else if (credential != null) {
       headers['Authorization'] = 'Fuel ${credential.id}:${credential.secret}';
+    }
     late http.Response response;
     try {
       response = await _http.request(
@@ -901,6 +909,7 @@ class FuelSession {
   FuelSnapshot? current;
   String? _id;
   int _generation = 0;
+  String? _eventToken;
   Future<void>? _poll;
   Completer<void>? _cancel;
   final _changes = StreamController<void>.broadcast(sync: true);
@@ -929,6 +938,7 @@ class FuelSession {
     _changes.add(null);
     if (!(_cancel?.isCompleted ?? true)) _cancel!.complete();
     _cancel = null;
+    _eventToken = null;
     _poll = null;
   }
 
@@ -946,19 +956,45 @@ class FuelSession {
     final cancel = _cancel = Completer<void>();
     final operation = () async {
       try {
-        final json =
-            await client.request(
-                  'GET',
-                  'sessions/${Uri.encodeComponent(id)}/events',
-                  query: {
-                    if (current != null) 'cursor': '${current!.revision}',
-                    if (current != null) 'epoch': current!.epoch,
-                  },
-                  cancel: cancel.future,
-                )
-                as Json;
-        if (gen != _generation || identity != client.generation) return;
-        accept(FuelSnapshot.fromJson(json));
+        for (var attempt = 0; ; attempt++) {
+          if (_eventToken == null) {
+            final issued =
+                await client.request(
+                      'POST',
+                      'auth/event-token',
+                      body: {'session_id': id},
+                      cancel: cancel.future,
+                    )
+                    as Json;
+            if (gen != _generation || identity != client.generation) return;
+            _eventToken = issued['access_token'] as String;
+          }
+          try {
+            client._checkIdentity();
+            final json =
+                await client._request(
+                      'GET',
+                      'sessions/${Uri.encodeComponent(id)}/events',
+                      eventToken: _eventToken!,
+                      query: {
+                        if (current != null) 'cursor': '${current!.revision}',
+                        if (current != null) 'epoch': current!.epoch,
+                      },
+                      cancel: cancel.future,
+                    )
+                    as Json;
+            if (gen != _generation || identity != client.generation) return;
+            accept(FuelSnapshot.fromJson(json));
+            return;
+          } on FuelException catch (error) {
+            if (gen != _generation || identity != client.generation) return;
+            if (error.code != 'event_token_expired' &&
+                error.code != 'invalid_event_token')
+              rethrow;
+            _eventToken = null;
+            if (attempt != 0) rethrow;
+          }
+        }
       } on FuelException catch (error) {
         if (gen != _generation || identity != client.generation) return;
         if (gen == _generation &&

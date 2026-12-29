@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.0 — room event access
+
+Pair Fuel and the Dart SDK at 0.5.0 for HTTP long polling. A separate authorized request issues five-minute read tokens. Each event request verifies its token locally and waits on changes to one player’s RAM view. Previously issued tokens can read that stream until expiry after revocation. The snapshot format and WebSocket authentication are unchanged.
+
 ## 0.4.3 — check the candidate before starting a basic transfer
 
 Fresh basic redemptions reject the current binding and candidates with an existing transfer status before saving an attempt. Saved transfers still recover on their original candidate. Supports Fuel 0.4.0. [Usage](docs/USAGE.md#device-transfer).
